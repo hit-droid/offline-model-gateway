@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+models/*.gguf
+!models/.gitkeep
+gateway.local.toml
+*.log

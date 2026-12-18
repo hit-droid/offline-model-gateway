@@ -1,0 +1,52 @@
+# omgw example config — copy to ./gateway.toml and edit.
+#
+# Three kinds of models can be mixed freely:
+#   - managed : omgw spawns llama-server for a .gguf on first request (idle-unload)
+#   - ollama  : an already running Ollama (its OpenAI-compatible /v1 endpoint)
+#   - openai  : any other OpenAI-compatible server (llama-server, LM Studio, vLLM…)
+
+[gateway]
+host = "127.0.0.1"
+port = 8787
+# api_key = "change-me"      # optional: require Authorization: Bearer <key>
+offline = true               # refuse non-loopback backends unless allow_remote_backends
+# allow_remote_backends = false
+upstream_timeout = 600
+
+# 1) A demo backend you can start with: python examples/demo_upstream.py --port 8080
+[[model]]
+id = "demo-local"
+type = "openai"
+base_url = "http://127.0.0.1:8080"
+upstream = "demo-local"
+
+# 2) A local Ollama instance (uncomment once Ollama is running)
+# [[model]]
+# id = "ollama/qwen3:8b"
+# type = "ollama"
+# base_url = "http://127.0.0.1:11434"
+# upstream = "qwen3:8b"
+
+# 3) A GGUF file that omgw will load on demand with llama-server
+# [[model]]
+# id = "qwen2.5-1.5b"
+# type = "managed"
+# gguf = "models/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+# llama_server = "llama-server"     # exact name on PATH, or an absolute path
+# ctx_size = 4096
+# n_gpu_layers = 99
+# threads = 4
+# idle_seconds = 600                # unload after this many seconds without a request
+# start_timeout = 180               # how long to wait for /health before giving up
+# extra_args = ["--flash-attn", "on"]
+
+# 4) A llama-server you started yourself
+# [[model]]
+# id = "llamacpp/lfm2-1.2b"
+# type = "openai"
+# base_url = "http://127.0.0.1:8081"
+# upstream = "lfm2-1.2b"
+
+# Ordered fallback: request model = "auto" → first candidate that answers wins.
+[aliases]
+auto = ["demo-local"]
