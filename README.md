@@ -12,7 +12,7 @@
                                     └────────────────────────┘     └──────────────────┘
 ```
 
-## 功能（v0.2.0）
+## 功能（v0.2）
 
 **协议层**
 - **OpenAI 兼容接口**：`GET /v1/models`、`POST /v1/chat/completions`（非流式 + SSE 流式）、`POST /v1/completions`、`POST /v1/embeddings`
@@ -284,6 +284,7 @@ docker run --rm -p 8787:8787 -v "$PWD:/cfg" omgw serve -c /cfg/gateway.toml --ho
 
 ## 版本
 
+- **v0.2.1** — fix-forward：过载 503 提前拒绝时返回 `Connection: close`（避免 keep-alive 连接错位）；指标/访问日志测试改为轮询等待，消除竞态；`omgw --version` 与 tag 对齐
 - **v0.2.0** — 多端点池、重试/熔断、Prometheus `/metrics`、访问日志、`X-Request-Id`、`/admin/reload` 热重载、`max_inflight` 过载保护、`/v1/completions` + `/v1/embeddings`、`chat` / `bench` 客户端、Dockerfile
 - **v0.1.0** — 首个版本：chat completions（JSON + SSE）、模型别名回退、三种后端、managed 进程、GGUF scan
 

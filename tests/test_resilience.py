@@ -10,6 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
+from omgw import __version__
 from omgw.config import load_config, parse_config
 from omgw.gateway import Gateway
 from omgw.server import make_server
@@ -226,7 +227,7 @@ class ResilienceTest(unittest.TestCase):
             status, headers, text = _wait_until(scrape)
             self.assertEqual(status, 200)
             self.assertIn("text/plain", headers.get("content-type", ""))
-            self.assertIn('omgw_build_info{version="0.2.0"} 1', text)
+            self.assertIn(f'omgw_build_info{{version="{__version__}"}} 1', text)
             self.assertIn('omgw_requests_total{model="m1",route="chat"} 1', text)
             self.assertIn("omgw_request_duration_seconds_bucket", text)
             self.assertIn("omgw_request_duration_seconds_count", text)
