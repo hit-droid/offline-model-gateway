@@ -121,6 +121,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Request-Id", self._rid)
+        if self.close_connection:
+            self.send_header("Connection", "close")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -251,6 +253,9 @@ class _Handler(BaseHTTPRequestHandler):
             if is_proxy or path == "/admin/reload":
                 slot = self.gw.enter()
                 if not slot:
+                    # reject before reading the body: close the connection so the unread
+                    # bytes cannot desynchronise the next keep-alive request
+                    self.close_connection = True
                     raise GatewayError(
                         503, "gateway overloaded: too many in-flight requests, retry shortly"
                     )
