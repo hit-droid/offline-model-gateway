@@ -14,7 +14,7 @@ A gateway config is a small TOML (or JSON) file:
     [[model]]
     id = "ollama/qwen3:8b"
     type = "ollama"             # OpenAI-compatible /v1 on a local Ollama
-    base_url = "http://127.0.0.1:11434"
+    base_urls = ["http://127.0.0.1:11434", "http://127.0.0.1:11435"]
     upstream = "qwen3:8b"
 
     [aliases]
@@ -60,6 +60,7 @@ class ModelSpec:
     type: str
     upstream: str | None = None
     base_url: str | None = None
+    base_urls: list[str] = field(default_factory=list)
     api_key: str | None = None
     gguf: str | None = None
     llama_server: str = "llama-server"
@@ -86,8 +87,15 @@ class GatewayConfig:
     allow_remote_backends: bool = False
     upstream_timeout: float = 600.0
     quiet: bool = False
+    access_log: str | None = None
+    retry_attempts: int = 2
+    retry_backoff: float = 0.2
+    circuit_failures: int = 3
+    circuit_cooldown: float = 15.0
+    max_inflight: int = 128
     models: list[ModelSpec] = field(default_factory=list)
     aliases: dict[str, list[str]] = field(default_factory=dict)
+    source_path: str | None = None
 
     def by_id(self) -> dict[str, ModelSpec]:
         return {m.id: m for m in self.models}
@@ -110,6 +118,14 @@ def _int(value: Any, where: str, lo: int, hi: int) -> int:
     return value
 
 
+def _num(value: Any, where: str, lo: float, hi: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{where}: expected a number, got {value!r}")
+    if not lo <= float(value) <= hi:
+        raise ConfigError(f"{where}: {value} is outside [{lo}, {hi}]")
+    return float(value)
+
+
 def parse_config(raw: dict, *, base_dir: Path | None = None) -> GatewayConfig:
     """Validate a raw dict (already parsed from TOML/JSON) and build a config."""
     if not isinstance(raw, dict):
@@ -127,6 +143,12 @@ def parse_config(raw: dict, *, base_dir: Path | None = None) -> GatewayConfig:
     cfg.allow_remote_backends = bool(g.get("allow_remote_backends", False))
     cfg.upstream_timeout = float(g.get("upstream_timeout", 600.0))
     cfg.quiet = bool(g.get("quiet", False))
+    cfg.access_log = (g.get("access_log") or None) and str(g.get("access_log"))
+    cfg.retry_attempts = _int(g.get("retry_attempts", 2), "gateway.retry_attempts", 0, 10)
+    cfg.retry_backoff = _num(g.get("retry_backoff", 0.2), "gateway.retry_backoff", 0.0, 30.0)
+    cfg.circuit_failures = _int(g.get("circuit_failures", 3), "gateway.circuit_failures", 1, 100)
+    cfg.circuit_cooldown = _num(g.get("circuit_cooldown", 15.0), "gateway.circuit_cooldown", 0.0, 3600.0)
+    cfg.max_inflight = _int(g.get("max_inflight", 128), "gateway.max_inflight", 0, 1_000_000)
 
     models_raw = raw.get("model", raw.get("models", [])) or []
     if not isinstance(models_raw, list):
@@ -150,17 +172,31 @@ def parse_config(raw: dict, *, base_dir: Path | None = None) -> GatewayConfig:
         spec = ModelSpec(id=mid, type=mtype)
 
         if mtype in ("openai", "ollama"):
-            base = m.get("base_url")
-            if not isinstance(base, str) or not base.startswith(("http://", "https://")):
+            urls: list[Any] = []
+            if m.get("base_urls") is not None:
+                urls = m["base_urls"]
+                if not isinstance(urls, list) or not urls:
+                    raise ConfigError(f"model {mid!r}: 'base_urls' must be a non-empty list of URLs")
+            elif m.get("base_url"):
+                urls = [m["base_url"]]
+            if not urls:
                 raise ConfigError(
-                    f"model {mid!r} ({mtype}) requires base_url like http://127.0.0.1:8080"
+                    f"model {mid!r} ({mtype}) requires base_url or base_urls like http://127.0.0.1:8080"
                 )
-            if cfg.offline and not cfg.allow_remote_backends and not is_loopback_url(base):
-                raise ConfigError(
-                    f"model {mid!r}: offline mode only allows loopback backends, got {base!r} "
-                    "(set gateway.allow_remote_backends = true to override)"
-                )
-            spec.base_url = base.rstrip("/")
+            cleaned: list[str] = []
+            for base in urls:
+                if not isinstance(base, str) or not base.startswith(("http://", "https://")):
+                    raise ConfigError(
+                        f"model {mid!r} ({mtype}): invalid base URL {base!r} (expected http://127.0.0.1:8080)"
+                    )
+                if cfg.offline and not cfg.allow_remote_backends and not is_loopback_url(base):
+                    raise ConfigError(
+                        f"model {mid!r}: offline mode only allows loopback backends, got {base!r} "
+                        "(set gateway.allow_remote_backends = true to override)"
+                    )
+                cleaned.append(base.rstrip("/"))
+            spec.base_urls = cleaned
+            spec.base_url = cleaned[0]
             spec.upstream = m.get("upstream") or None
             spec.api_key = m.get("api_key") or None
         else:  # managed
@@ -226,4 +262,6 @@ def load_config(path: str | os.PathLike[str]) -> GatewayConfig:
         raw = _read_raw(p)
     except (ValueError, OSError) as exc:  # tomllib.TOMLDecodeError is a ValueError
         raise ConfigError(f"cannot parse {p}: {exc}") from exc
-    return parse_config(raw, base_dir=p.parent)
+    cfg = parse_config(raw, base_dir=p.parent)
+    cfg.source_path = str(p)
+    return cfg

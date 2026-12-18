@@ -22,3 +22,45 @@ jobs:
         run: |
           python -m omgw --version
           python -m omgw scan . --json > /dev/null
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: End-to-end smoke (demo upstream + gateway + chat + bench + metrics)
+        run: |
+          set -euo pipefail
+          python examples/demo_upstream.py --port 18080 > demo.log 2>&1 &
+          cat > /tmp/gateway.toml <<'EOF'
+          [gateway]
+          host = "127.0.0.1"
+          port = 18787
+          quiet = true
+          access_log = "/tmp/omgw-access.jsonl"
+
+          [[model]]
+          id = "demo-local"
+          type = "openai"
+          base_urls = ["http://127.0.0.1:18080"]
+          upstream = "demo-local"
+
+          [aliases]
+          auto = ["demo-local"]
+          EOF
+          python -m omgw serve -c /tmp/gateway.toml > gw.log 2>&1 &
+          for i in $(seq 1 40); do
+            curl -sf http://127.0.0.1:18787/health > /dev/null && break
+            sleep 0.3
+          done
+          curl -sf http://127.0.0.1:18787/health
+          python -m omgw chat -c /tmp/gateway.toml -m auto --usage "hello from ci"
+          python -m omgw bench -c /tmp/gateway.toml -m auto -n 40 --concurrency 8 --json > bench.json
+          cat bench.json
+          curl -sf http://127.0.0.1:18787/metrics | grep -q 'omgw_requests_total'
+          curl -sf -X POST http://127.0.0.1:18787/admin/reload | grep -q '"reloaded": true'
+          test -s /tmp/omgw-access.jsonl
+          tail -1 /tmp/omgw-access.jsonl
+          kill %1 %2 || true
