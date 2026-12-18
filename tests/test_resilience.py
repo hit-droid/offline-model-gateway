@@ -32,6 +32,18 @@ def _request(port, method, path, body=None, headers=None, timeout=10):
     return status, resp_headers, data
 
 
+def _wait_until(predicate, timeout=5.0, interval=0.02):
+    """The server records metrics / access-log lines just after flushing the response."""
+    deadline = time.time() + timeout
+    while True:
+        value = predicate()
+        if value:
+            return value
+        if time.time() >= deadline:
+            return value
+        time.sleep(interval)
+
+
 class ResilienceTest(unittest.TestCase):
     def _start(self, models, aliases=None, clock=None, **overrides):
         gw_block = {"host": "127.0.0.1", "port": 0, "quiet": True}
@@ -206,10 +218,14 @@ class ResilienceTest(unittest.TestCase):
                 port, "POST", "/v1/chat/completions", {"model": "m1", "messages": []}
             )
             self.assertEqual(status, 200)
-            status, headers, data = _request(port, "GET", "/metrics")
+            def scrape():
+                st, hd, body = _request(port, "GET", "/metrics")
+                txt = body.decode()
+                return (st, hd, txt) if 'omgw_requests_total{model="m1",route="chat"} 1' in txt else None
+
+            status, headers, text = _wait_until(scrape)
             self.assertEqual(status, 200)
             self.assertIn("text/plain", headers.get("content-type", ""))
-            text = data.decode()
             self.assertIn('omgw_build_info{version="0.2.0"} 1', text)
             self.assertIn('omgw_requests_total{model="m1",route="chat"} 1', text)
             self.assertIn("omgw_request_duration_seconds_bucket", text)
@@ -344,7 +360,16 @@ class ResilienceTest(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertRegex(headers.get("x-request-id", ""), r"^[0-9a-f]{32}$")
 
-            recs = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+            def read_recs():
+                recs = [
+                    json.loads(line)
+                    for line in log_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                return recs if any(r["path"] == "/health" for r in recs) else None
+
+            recs = _wait_until(read_recs)
+            self.assertTrue(recs, "access log never recorded the /health request")
             chat = [r for r in recs if r["path"] == "/v1/chat/completions"]
             self.assertEqual(len(chat), 1)
             rec = chat[0]
@@ -387,6 +412,7 @@ class ResilienceTest(unittest.TestCase):
             )
             self.assertEqual(status, 503)
             self.assertEqual(headers.get("retry-after"), "1")
+            self.assertEqual(headers.get("connection", "").lower(), "close")
             self.assertIn("overloaded", data.decode())
             t.join()
             self.assertEqual(result["status"], 200)
@@ -410,7 +436,17 @@ class ResilienceTest(unittest.TestCase):
             self.assertIn("text/event-stream", headers.get("content-type", ""))
             self.assertTrue(headers.get("x-request-id"))
             self.assertIn(b"[DONE]", data)
-            rec = json.loads(log_path.read_text(encoding="utf-8").splitlines()[-1])
+            def read_stream_rec():
+                for line in log_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    r = json.loads(line)
+                    if r["path"] == "/v1/chat/completions":
+                        return r
+                return None
+
+            rec = _wait_until(read_stream_rec)
+            self.assertIsNotNone(rec, "access log never recorded the streaming request")
             self.assertTrue(rec["stream"])
             self.assertEqual(rec["status"], 200)
             self.assertGreater(rec["bytes_out"], 0)
