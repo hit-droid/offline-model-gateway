@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -50,7 +51,13 @@ class FakeUpstream:
     def __init__(self, name: str = "fake-upstream"):
         self.name = name
         self.seen_models: list[str] = []
+        self.seen_paths: list[str] = []
         self.calls = 0
+        self.attempts = 0  # every POST that reached the server, failures included
+        # fault injection knobs (mutate at runtime from tests)
+        self.delay = 0.0            # seconds to sleep before answering each POST
+        self.fail_status: int | None = None  # when set, answer POSTs with this status
+        self.fail_remaining = 0     # how many upcoming POSTs fail; -1 = forever
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -75,8 +82,42 @@ class FakeUpstream:
             def do_POST(self):  # noqa: N802
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")
+                outer.attempts += 1
+                if outer.delay:
+                    time.sleep(outer.delay)
+                if outer.fail_status is not None:
+                    remaining = outer.fail_remaining
+                    if remaining == -1 or remaining > 0:
+                        if remaining > 0:
+                            outer.fail_remaining -= 1
+                        return self._json(
+                            outer.fail_status,
+                            {"error": {"message": "injected failure", "type": "server_error"}},
+                        )
                 outer.calls += 1
                 outer.seen_models.append(body.get("model"))
+                outer.seen_paths.append(self.path)
+                if self.path == "/v1/completions":
+                    return self._json(
+                        200,
+                        {
+                            "id": "cmpl-fake",
+                            "object": "text_completion",
+                            "model": body.get("model"),
+                            "choices": [{"text": "echo:" + str(body.get("model")), "index": 0, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5},
+                        },
+                    )
+                if self.path == "/v1/embeddings":
+                    return self._json(
+                        200,
+                        {
+                            "object": "list",
+                            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                            "model": body.get("model"),
+                            "usage": {"prompt_tokens": 4, "total_tokens": 4},
+                        },
+                    )
                 if self.path != "/v1/chat/completions":
                     return self._json(404, {"error": "not found"})
                 if body.get("stream"):

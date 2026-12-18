@@ -39,10 +39,38 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": {"message": "not found"}})
 
     def do_POST(self):  # noqa: N802
-        if self.path != "/v1/chat/completions":
+        if self.path not in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings"):
             return self._json(404, {"error": {"message": "not found"}})
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/v1/completions":
+            prompt = str(body.get("prompt") or "")
+            reply = f"[demo] completion for: {prompt}"
+            return self._json(
+                200,
+                {
+                    "id": "cmpl-" + uuid.uuid4().hex[:12],
+                    "object": "text_completion",
+                    "created": int(time.time()),
+                    "model": body.get("model"),
+                    "choices": [{"text": reply, "index": 0, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": max(1, len(prompt)), "completion_tokens": len(reply), "total_tokens": 0},
+                },
+            )
+        if self.path == "/v1/embeddings":
+            text = body.get("input") or ""
+            if isinstance(text, list):
+                text = " ".join(str(x) for x in text)
+            seed = sum(ord(c) for c in str(text)) or 1
+            return self._json(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [((seed * (i + 1)) % 97) / 97.0 for i in range(8)]}],
+                    "model": body.get("model"),
+                    "usage": {"prompt_tokens": max(1, len(str(text))), "total_tokens": 0},
+                },
+            )
         prompt = ""
         for m in reversed(body.get("messages") or []):
             if m.get("role") == "user":
@@ -104,6 +132,7 @@ def main() -> None:
     srv.daemon_threads = True
     srv.model_name = args.model  # type: ignore[attr-defined]
     print(f"demo upstream on http://{args.host}:{args.port}  (model: {args.model})")
+    print("routes: /v1/chat/completions (JSON + SSE), /v1/completions, /v1/embeddings")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

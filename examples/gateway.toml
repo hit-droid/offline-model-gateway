@@ -13,18 +13,26 @@ offline = true               # refuse non-loopback backends unless allow_remote_
 # allow_remote_backends = false
 upstream_timeout = 600
 
+# --- resilience / observability (all optional; defaults shown) ---
+retry_attempts = 2           # per-endpoint retries on connect errors / 408 / 429 / 5xx
+retry_backoff = 0.2          # linear backoff base in seconds (attempt * retry_backoff)
+circuit_failures = 3         # consecutive failures before an endpoint's breaker opens
+circuit_cooldown = 15.0      # seconds an open breaker skips that endpoint
+max_inflight = 128           # 503 + Retry-After when too many requests are in flight (0 = off)
+# access_log = "access.jsonl"  # one JSON line per request
+
 # 1) A demo backend you can start with: python examples/demo_upstream.py --port 8080
 [[model]]
 id = "demo-local"
 type = "openai"
-base_url = "http://127.0.0.1:8080"
+base_urls = ["http://127.0.0.1:8080"]   # endpoint pool; round-robin across replicas
 upstream = "demo-local"
 
 # 2) A local Ollama instance (uncomment once Ollama is running)
 # [[model]]
 # id = "ollama/qwen3:8b"
 # type = "ollama"
-# base_url = "http://127.0.0.1:11434"
+# base_urls = ["http://127.0.0.1:11434"]   # add :11435 etc. for a pool
 # upstream = "qwen3:8b"
 
 # 3) A GGUF file that omgw will load on demand with llama-server
