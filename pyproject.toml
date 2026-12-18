@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omgw"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offline-first, OpenAI-compatible gateway for local LLMs (llama.cpp / Ollama / GGUF)"
 readme = "README.md"
 requires-python = ">=3.11"
